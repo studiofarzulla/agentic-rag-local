@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+
+# Session data
+*.jsonl
+session_history.*
+
+# Personal outputs
+*_report.md
+*_results.md
+*_emails.md
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Qdrant storage
+qdrant_storage/
+qdrant_backup/
+
+# Models (download separately)
+models/
+*.gguf
+*.bin
+
+# Env
+.env

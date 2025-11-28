@@ -1,0 +1,123 @@
+---
+# ConfigMap for SearXNG settings
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: searxng-config
+  namespace: research-stack
+data:
+  settings.yml: |
+    # SearXNG settings for research stack
+    use_default_settings: true
+
+    server:
+      secret_key: "research-stack-searxng-key"
+      limiter: false
+      image_proxy: false
+      method: "GET"
+
+    search:
+      safe_search: 0
+      autocomplete: ""
+      default_lang: "en"
+      formats:
+        - html
+        - json
+
+    ui:
+      static_use_hash: true
+      infinite_scroll: false
+      default_theme: simple
+      theme_args:
+        simple_style: auto
+
+    enabled_plugins:
+      - 'Basic Calculator'
+      - 'Hash plugin'
+
+    engines:
+      - name: duckduckgo
+        engine: duckduckgo
+        shortcut: ddg
+        disabled: false
+
+      - name: google
+        engine: google
+        shortcut: go
+        disabled: false
+
+      - name: wikipedia
+        engine: wikipedia
+        shortcut: wp
+        disabled: false
+
+      - name: arxiv
+        engine: arxiv
+        shortcut: arx
+        disabled: false
+
+---
+# SearXNG Web Search - Deployment with config
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: searxng
+  namespace: research-stack
+  labels:
+    app: searxng
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: searxng
+  template:
+    metadata:
+      labels:
+        app: searxng
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: sudosenpai
+      containers:
+      - name: searxng
+        image: searxng/searxng:latest
+        ports:
+        - containerPort: 8080
+          name: http
+        env:
+        - name: BASE_URL
+          value: "http://192.168.1.124:30081"
+        - name: SEARXNG_LIMITER
+          value: "false"
+        - name: SEARXNG_PUBLIC_INSTANCE
+          value: "false"
+        volumeMounts:
+        - name: config
+          mountPath: /etc/searxng/settings.yml
+          subPath: settings.yml
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+      volumes:
+      - name: config
+        configMap:
+          name: searxng-config
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: searxng
+  namespace: research-stack
+spec:
+  type: NodePort
+  selector:
+    app: searxng
+  ports:
+  - name: http
+    port: 8080
+    targetPort: 8080
+    nodePort: 30081

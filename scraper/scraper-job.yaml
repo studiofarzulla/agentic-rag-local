@@ -1,0 +1,87 @@
+# K8s Job for parallel URL scraping
+# Each pod scrapes one URL, scales with completions count
+#
+# Usage:
+#   1. Create ConfigMap with URLs first
+#   2. Apply this Job
+#   3. Pods fan out across cluster nodes
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: scraper-batch
+  namespace: resurrexi
+  labels:
+    app: scraper
+spec:
+  # Number of URLs to scrape (set dynamically)
+  completions: 5
+  # How many pods run in parallel
+  parallelism: 5
+  # Use indexed mode so each pod gets JOB_COMPLETION_INDEX
+  completionMode: Indexed
+  # Don't retry failed pods forever
+  backoffLimit: 2
+  # Clean up after 1 hour
+  ttlSecondsAfterFinished: 3600
+
+  template:
+    metadata:
+      labels:
+        app: scraper-worker
+    spec:
+      restartPolicy: Never
+
+      # Spread across nodes for IP diversity
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app: scraper-worker
+              topologyKey: kubernetes.io/hostname
+
+      containers:
+      - name: scraper
+        image: resurrexi/scraper-worker:latest
+        imagePullPolicy: IfNotPresent
+
+        env:
+        # TEI + Qdrant endpoints
+        - name: TEI_URL
+          value: "http://tei.resurrexi.svc.cluster.local:80"
+        - name: QDRANT_URL
+          value: "http://qdrant.resurrexi.svc.cluster.local:6333"
+        - name: COLLECTION
+          valueFrom:
+            configMapKeyRef:
+              name: scraper-urls
+              key: collection
+        # URLs array (JSON)
+        - name: SCRAPE_URLS
+          valueFrom:
+            configMapKeyRef:
+              name: scraper-urls
+              key: urls
+
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "256Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+
+---
+# Example ConfigMap for URLs (create this first)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scraper-urls
+  namespace: resurrexi
+data:
+  collection: "scraped_docs"
+  urls: |
+    ["https://example.com/page1", "https://example.com/page2"]

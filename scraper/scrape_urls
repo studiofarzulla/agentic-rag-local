@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""
+scrape_urls - CLI to spawn K8s scraper jobs
+
+Usage:
+  scrape_urls "https://url1" "https://url2" ...
+  scrape_urls --file urls.txt
+  scrape_urls --file urls.txt --collection my_docs --parallelism 10
+
+The script:
+  1. Creates a ConfigMap with the URLs
+  2. Creates a K8s Job with indexed completion mode
+  3. Each pod scrapes one URL in parallel
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+
+def create_configmap(urls: list, collection: str, job_id: str, namespace: str = "resurrexi") -> str:
+    """Create ConfigMap with URLs."""
+    cm_name = f"scraper-urls-{job_id}"
+
+    configmap = {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": {
+            "name": cm_name,
+            "namespace": namespace,
+            "labels": {
+                "app": "scraper",
+                "job-id": job_id
+            }
+        },
+        "data": {
+            "collection": collection,
+            "urls": json.dumps(urls)
+        }
+    }
+
+    # Apply via kubectl
+    proc = subprocess.run(
+        ["kubectl", "apply", "-f", "-"],
+        input=json.dumps(configmap),
+        capture_output=True,
+        text=True
+    )
+
+    if proc.returncode != 0:
+        print(f"✗ Failed to create ConfigMap: {proc.stderr}")
+        sys.exit(1)
+
+    print(f"✓ Created ConfigMap: {cm_name}")
+    return cm_name
+
+
+def create_job(cm_name: str, job_id: str, num_urls: int, parallelism: int, namespace: str = "resurrexi") -> str:
+    """Create K8s Job for parallel scraping."""
+    job_name = f"scraper-{job_id}"
+
+    # Cap parallelism at number of URLs
+    parallelism = min(parallelism, num_urls)
+
+    job = {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": job_name,
+            "namespace": namespace,
+            "labels": {
+                "app": "scraper",
+                "job-id": job_id
+            }
+        },
+        "spec": {
+            "completions": num_urls,
+            "parallelism": parallelism,
+            "completionMode": "Indexed",
+            "backoffLimit": 2,
+            "ttlSecondsAfterFinished": 3600,
+            "template": {
+                "metadata": {
+                    "labels": {
+                        "app": "scraper-worker",
+                        "job-id": job_id
+                    }
+                },
+                "spec": {
+                    "restartPolicy": "Never",
+                    "affinity": {
+                        "podAntiAffinity": {
+                            "preferredDuringSchedulingIgnoredDuringExecution": [{
+                                "weight": 100,
+                                "podAffinityTerm": {
+                                    "labelSelector": {
+                                        "matchLabels": {
+                                            "app": "scraper-worker"
+                                        }
+                                    },
+                                    "topologyKey": "kubernetes.io/hostname"
+                                }
+                            }]
+                        }
+                    },
+                    "containers": [{
+                        "name": "scraper",
+                        "image": "resurrexi/scraper-worker:latest",
+                        "imagePullPolicy": "IfNotPresent",
+                        "env": [
+                            {"name": "TEI_URL", "value": "http://tei.resurrexi.svc.cluster.local:80"},
+                            {"name": "QDRANT_URL", "value": "http://qdrant.resurrexi.svc.cluster.local:6333"},
+                            {"name": "COLLECTION", "valueFrom": {"configMapKeyRef": {"name": cm_name, "key": "collection"}}},
+                            {"name": "SCRAPE_URLS", "valueFrom": {"configMapKeyRef": {"name": cm_name, "key": "urls"}}}
+                        ],
+                        "resources": {
+                            "requests": {"cpu": "100m", "memory": "256Mi"},
+                            "limits": {"cpu": "500m", "memory": "512Mi"}
+                        }
+                    }]
+                }
+            }
+        }
+    }
+
+    # Apply via kubectl
+    proc = subprocess.run(
+        ["kubectl", "apply", "-f", "-"],
+        input=json.dumps(job),
+        capture_output=True,
+        text=True
+    )
+
+    if proc.returncode != 0:
+        print(f"✗ Failed to create Job: {proc.stderr}")
+        sys.exit(1)
+
+    print(f"✓ Created Job: {job_name}")
+    return job_name
+
+
+def watch_job(job_name: str, namespace: str = "resurrexi"):
+    """Watch job progress."""
+    print(f"\n📊 Watching job progress (Ctrl+C to stop)...\n")
+
+    try:
+        while True:
+            proc = subprocess.run(
+                ["kubectl", "get", "job", job_name, "-n", namespace, "-o", "jsonpath={.status}"],
+                capture_output=True,
+                text=True
+            )
+
+            if proc.returncode == 0:
+                status = json.loads(proc.stdout) if proc.stdout else {}
+                succeeded = status.get("succeeded", 0)
+                failed = status.get("failed", 0)
+                active = status.get("active", 0)
+                completions = status.get("completions", "?")
+
+                print(f"\r  ✓ Succeeded: {succeeded} | ✗ Failed: {failed} | ⏳ Active: {active}", end="", flush=True)
+
+                if active == 0 and (succeeded > 0 or failed > 0):
+                    print(f"\n\n✓ Job complete! Succeeded: {succeeded}, Failed: {failed}")
+                    break
+
+            time.sleep(2)
+
+    except KeyboardInterrupt:
+        print(f"\n\nStopped watching. Job continues in background.")
+        print(f"Check status: kubectl get job {job_name} -n {namespace}")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Spawn K8s scraper jobs for parallel URL scraping",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  scrape_urls "https://docs.python.org" "https://arxiv.org/abs/1234"
+  scrape_urls --file urls.txt --collection research_docs
+  scrape_urls --file urls.txt --parallelism 10 --no-watch
+        """
+    )
+
+    parser.add_argument("urls", nargs="*", help="URLs to scrape")
+    parser.add_argument("-f", "--file", help="File with URLs (one per line)")
+    parser.add_argument("-c", "--collection", default="scraped_docs", help="Qdrant collection name")
+    parser.add_argument("-p", "--parallelism", type=int, default=5, help="Max parallel pods")
+    parser.add_argument("-n", "--namespace", default="resurrexi", help="K8s namespace")
+    parser.add_argument("--no-watch", action="store_true", help="Don't watch job progress")
+
+    args = parser.parse_args()
+
+    # Collect URLs
+    urls = list(args.urls) if args.urls else []
+
+    if args.file:
+        file_path = Path(args.file)
+        if not file_path.exists():
+            print(f"✗ File not found: {args.file}")
+            sys.exit(1)
+
+        with open(file_path) as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    urls.append(line)
+
+    if not urls:
+        print("✗ No URLs provided. Use positional args or --file")
+        parser.print_help()
+        sys.exit(1)
+
+    # Deduplicate
+    urls = list(dict.fromkeys(urls))
+
+    print(f"🕷️  Scraper Fleet - Spawning {len(urls)} scrape jobs")
+    print(f"   Collection: {args.collection}")
+    print(f"   Parallelism: {args.parallelism}")
+    print(f"   Namespace: {args.namespace}")
+    print()
+
+    # Generate unique job ID
+    job_id = str(uuid.uuid4())[:8]
+
+    # Create ConfigMap with URLs
+    cm_name = create_configmap(urls, args.collection, job_id, args.namespace)
+
+    # Create Job
+    job_name = create_job(cm_name, job_id, len(urls), args.parallelism, args.namespace)
+
+    print(f"\n📋 URLs queued:")
+    for i, url in enumerate(urls[:10]):
+        print(f"   {i}: {url}")
+    if len(urls) > 10:
+        print(f"   ... and {len(urls) - 10} more")
+
+    # Watch progress
+    if not args.no_watch:
+        watch_job(job_name, args.namespace)
+
+
+if __name__ == "__main__":
+    main()

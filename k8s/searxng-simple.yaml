@@ -1,0 +1,57 @@
+---
+# SearXNG Web Search - Simple deployment without custom config
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: searxng
+  namespace: research-stack
+  labels:
+    app: searxng
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: searxng
+  template:
+    metadata:
+      labels:
+        app: searxng
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: sudosenpai
+      containers:
+      - name: searxng
+        image: searxng/searxng:latest
+        ports:
+        - containerPort: 8080
+          name: http
+        env:
+        - name: BASE_URL
+          value: "http://192.168.1.124:30081"
+        - name: SEARXNG_LIMITER
+          value: "false"
+        - name: SEARXNG_PUBLIC_INSTANCE
+          value: "false"
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: searxng
+  namespace: research-stack
+spec:
+  type: NodePort
+  selector:
+    app: searxng
+  ports:
+  - name: http
+    port: 8080
+    targetPort: 8080
+    nodePort: 30081

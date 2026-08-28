@@ -21,7 +21,10 @@ spec:
         kubernetes.io/hostname: sudosenpai
       containers:
       - name: tei
-        image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.2
+        # cpu-1.2 aliased `n_positions` onto `max_position_embeddings` and rejected
+        # the model's config.json as a duplicate field, so it never booted. Pinned by
+        # build sha (= TEI 1.9.3) rather than cpu-latest so the tag stays immutable.
+        image: ghcr.io/huggingface/text-embeddings-inference:cpu-sha-4150561
         command:
         - text-embeddings-router
         args:
@@ -29,9 +32,19 @@ spec:
         - nomic-ai/nomic-embed-text-v1.5
         - --port
         - "8082"
+        # 1.9.3 reads n_positions=8192 (1.2 read 2048), so warmup at the default
+        # 16384 batch tokens OOMs inside the 4Gi limit. Capped to fit.
+        - --max-batch-tokens
+        - "4096"
+        - --max-client-batch-size
+        - "16"
+        - --auto-truncate
         ports:
         - containerPort: 8082
           name: http
+        volumeMounts:
+        - name: hf-cache
+          mountPath: /data
         resources:
           requests:
             memory: "2Gi"
@@ -39,18 +52,33 @@ spec:
           limits:
             memory: "4Gi"
             cpu: "4000m"
+        # Cold start is ~90s (model download + warmup); startupProbe covers it so
+        # liveness can stay tight once serving.
+        startupProbe:
+          httpGet:
+            path: /health
+            port: 8082
+          periodSeconds: 10
+          failureThreshold: 30
         livenessProbe:
           httpGet:
             path: /health
             port: 8082
-          initialDelaySeconds: 60
-          periodSeconds: 10
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 5
         readinessProbe:
           httpGet:
             path: /health
             port: 8082
-          initialDelaySeconds: 30
-          periodSeconds: 5
+          periodSeconds: 15
+          timeoutSeconds: 10
+          failureThreshold: 5
+      volumes:
+      # Survives container restarts, so a liveness bounce skips the ~60s re-download.
+      - name: hf-cache
+        emptyDir:
+          sizeLimit: 5Gi
 
 ---
 apiVersion: v1

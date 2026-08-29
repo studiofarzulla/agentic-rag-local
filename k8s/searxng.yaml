@@ -77,15 +77,33 @@ spec:
     spec:
       nodeSelector:
         kubernetes.io/hostname: sudosenpai
+      # THE 20,631-RESTART BUG. Because this Service is named `searxng`, k8s injected
+      # a legacy Docker-link var `SEARXNG_PORT=tcp://10.43.242.23:8080` (the Service's
+      # own ClusterIP). SearXNG's entrypoint reads $SEARXNG_PORT as its bind port, so it
+      # ran `granian --port tcp://10.43.242.23:8080` and exited instantly:
+      #   Error: Invalid value for '--port': 'tcp://...' is not a valid integer
+      # That crashloop ran from ~Jun to 25 Aug 2026. It self-healed only because
+      # imagePullPolicy:Always on a floating :latest eventually pulled a build where
+      # upstream stopped reading that variable — not because anything here was fixed.
+      # Disabling service links removes the collision for good.
+      enableServiceLinks: false
       containers:
       - name: searxng
-        image: searxng/searxng:latest
+        # Pinned to the exact build verified healthy on this cluster (search returned
+        # 23 results, /healthz 200). :latest moved to 2026.8.28 on 28 Aug, so leaving it
+        # floating meant any pod recreation silently rolled an untested image — which is
+        # how the bug above stayed live for months without anyone noticing.
+        # Bump deliberately; engines do rot, so don't leave this pinned forever.
+        image: searxng/searxng:2026.8.22-9fea41204
+        imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
           name: http
         env:
+        # Was 192.168.1.124 — a stale address on a subnet this cluster no longer uses.
+        # sudosenpai is 192.168.2.49; BASE_URL feeds generated absolute URLs.
         - name: BASE_URL
-          value: "http://192.168.1.124:30081"
+          value: "http://192.168.2.49:30081"
         - name: SEARXNG_LIMITER
           value: "false"
         - name: SEARXNG_PUBLIC_INSTANCE
@@ -101,6 +119,25 @@ spec:
           limits:
             memory: "512Mi"
             cpu: "500m"
+        # There were no probes at all, so a wedged-but-running searxng would still be
+        # counted Ready and kept receiving traffic. /healthz is the real endpoint
+        # (/health is a 404).
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 5
       volumes:
       - name: config
         configMap:

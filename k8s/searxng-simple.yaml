@@ -1,4 +1,15 @@
 ---
+# ⛔ DO NOT APPLY — kept only as a minimal reference.
+#
+# This declares the SAME Deployment (`searxng`/research-stack) as searxng.yaml, so
+# applying it OVERWRITES the live one and reintroduces the bug that cost 20,631
+# restarts: without `enableServiceLinks: false`, k8s injects SEARXNG_PORT=tcp://<svc
+# ClusterIP>:8080, SearXNG's entrypoint feeds it to `granian --port`, and the
+# container exits on "not a valid integer". It also still carries the stale
+# 192.168.1.124 BASE_URL and a floating :latest tag.
+#
+# searxng.yaml in this directory is the real manifest. Fix that one, apply that one.
+#
 # SearXNG Web Search - Simple deployment without custom config
 apiVersion: apps/v1
 kind: Deployment
